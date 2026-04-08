@@ -5,12 +5,16 @@ const router   = express.Router();
 const { getPool, sql } = require('../db');
 require('dotenv').config();
 
-const { Storage } = require('@google-cloud/storage');
-const storage  = new Storage({ projectId: process.env.GCP_PROJECT_ID });
-const bucket   = storage.bucket(process.env.GCS_BUCKET_NAME);
+const { S3Client, PutObjectCommand } = require('@aws-sdk/client-s3');
+const { SNSClient, PublishCommand } = require('@aws-sdk/client-sns');
 
-const { PubSub } = require('@google-cloud/pubsub');
-const pubsub = new PubSub({ projectId: process.env.GCP_PROJECT_ID });
+const s3 = new S3Client({
+  region: process.env.AWS_REGION
+});
+
+const sns = new SNSClient({
+  region: process.env.AWS_REGION
+});
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -19,7 +23,7 @@ const upload = multer({
 
 router.post('/upload', upload.single('file'), async (req, res) => {
   console.log("🚀 UPLOAD API HIT");
-  console.log("REQ USER:", req.user); // 🔥 DEBUG
+  console.log("REQ USER:", req.user);
 
   if (!req.file) {
     return res.status(400).json({ message: 'No file uploaded.' });
@@ -29,11 +33,16 @@ router.post('/upload', upload.single('file'), async (req, res) => {
     const fileName = Date.now() + '-' + req.file.originalname;
 
     // =========================
-    // 1. Upload to GCS
+    // 1. Upload to S3
     // =========================
-    const gcsFile = bucket.file(fileName);
-    await gcsFile.save(req.file.buffer);
-    console.log('[Capstone] GCS SUCCESS:', fileName);
+    await s3.send(new PutObjectCommand({
+      Bucket: process.env.S3_BUCKET_NAME,
+      Key: fileName,
+      Body: req.file.buffer,
+      ContentType: req.file.mimetype
+    }));
+
+    console.log('[Capstone] S3 SUCCESS:', fileName);
 
     // =========================
     // 2. Save file metadata to DB
@@ -60,33 +69,25 @@ router.post('/upload', upload.single('file'), async (req, res) => {
       .input('id', sql.Int, req.user.id)
       .query('SELECT email, username FROM users WHERE id = @id');
 
-    console.log("DB RAW:", userResult.recordset[0]); // 🔥 DEBUG
-
     const userData = userResult.recordset[0] || {};
 
     const userEmail = userData.email || '';
     let userName    = userData.username || '';
 
-    console.log("USER EMAIL:", userEmail);
-    console.log("USERNAME FROM DB:", userName);
-
-    // 🔥 MAIN FIX: fallback logic (VERY IMPORTANT)
     if (!userName || userName.trim() === '') {
       if (userEmail) {
-        userName = userEmail.split('@')[0]; // fallback from email
+        userName = userEmail.split('@')[0];
       } else {
         userName = 'User';
       }
     }
-
-    console.log("FINAL USERNAME USED:", userName);
 
     if (!userEmail) {
       console.error("❌ ERROR: userEmail is missing from DB!");
     }
 
     // =========================
-    // 4. Prepare Pub/Sub message
+    // 4. Prepare SNS Message
     // =========================
     const record = {
       fileName:   req.file.originalname,
@@ -95,24 +96,25 @@ router.post('/upload', upload.single('file'), async (req, res) => {
       filePath:   fileName,
       uploadedBy: req.user.id,
       userEmail:  userEmail,
-      userName:   userName,   // ✅ FINAL FIXED VALUE
+      userName:   userName,
       uploadedAt: new Date().toISOString()
     };
 
-    console.log("FINAL RECORD SENT TO PUBSUB:", record);
+    console.log("FINAL RECORD SENT TO SNS:", record);
 
     // =========================
-    // 5. Publish to Pub/Sub
+    // 5. Publish to SNS
     // =========================
     try {
-      const msgId = await pubsub.topic('file-uploaded').publishMessage({
-        data: Buffer.from(JSON.stringify(record))
-      });
+      const result = await sns.send(new PublishCommand({
+        TopicArn: process.env.SNS_TOPIC_ARN,
+        Message: JSON.stringify(record)
+      }));
 
-      console.log('[Capstone] PubSub SUCCESS:', msgId);
+      console.log('[Capstone] SNS SUCCESS:', result.MessageId);
 
-    } catch (pubErr) {
-      console.error('[Capstone] PubSub ERROR:', pubErr.message);
+    } catch (snsErr) {
+      console.error('[Capstone] SNS ERROR:', snsErr.message);
     }
 
     // =========================

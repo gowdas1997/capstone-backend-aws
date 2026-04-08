@@ -1,11 +1,14 @@
 const express = require('express');
 const router  = express.Router();
 const { getPool, sql } = require('../db');
-const { Storage } = require('@google-cloud/storage');
 require('dotenv').config();
 
-const storage = new Storage({ projectId: process.env.GCP_PROJECT_ID });
-const bucket  = storage.bucket(process.env.GCS_BUCKET_NAME);
+const { S3Client, HeadObjectCommand, GetObjectCommand } = require('@aws-sdk/client-s3');
+const { getSignedUrl } = require('@aws-sdk/s3-request-presigner');
+
+const s3 = new S3Client({
+  region: process.env.AWS_REGION
+});
 
 
 
@@ -15,8 +18,6 @@ const bucket  = storage.bucket(process.env.GCS_BUCKET_NAME);
 router.get('/files', async (req, res) => {
   try {
     const pool = await getPool();
-
-    console.log("REQ USER (FILES LIST):", req.user); // 🔥 DEBUG
 
     const result = await pool.request()
       .input('userId', sql.Int, req.user.id)
@@ -44,8 +45,6 @@ router.get('/files/:id/download', async (req, res) => {
   try {
     const pool = await getPool();
 
-    console.log("REQ USER (DOWNLOAD):", req.user); // 🔥 DEBUG
-
     const result = await pool.request()
       .input('fileId', sql.Int, parseInt(req.params.id))
       .input('userId', sql.Int, req.user.id)
@@ -55,32 +54,38 @@ router.get('/files/:id/download', async (req, res) => {
         WHERE id = @fileId AND uploaded_by = @userId
       `);
 
-    // 🔒 SECURITY CHECK
     if (result.recordset.length === 0) {
       return res.status(403).json({ message: 'Access denied.' });
     }
 
-    const file    = result.recordset[0];
-    const gcsFile = bucket.file(file.file_path);
+    const file = result.recordset[0];
 
-    const [exists] = await gcsFile.exists();
-    if (!exists) {
+    try {
+      await s3.send(new HeadObjectCommand({
+        Bucket: process.env.S3_BUCKET_NAME,
+        Key: file.file_path
+      }));
+    } catch {
       return res.status(404).json({ message: 'File missing in storage.' });
     }
 
-    const [signedUrl] = await gcsFile.getSignedUrl({
-      action:  'read',
-      expires: Date.now() + 15 * 60 * 1000,
-    });
+    const signedUrl = await getSignedUrl(
+      s3,
+      new GetObjectCommand({
+        Bucket: process.env.S3_BUCKET_NAME,
+        Key: file.file_path
+      }),
+      { expiresIn: 900 }
+    );
 
     console.log(`[Capstone] Secure download for user ${req.user.id}: ${file.file_name}`);
 
     res.json({
       downloadUrl: signedUrl,
-      fileName:    file.file_name,
-      fileSize:    file.file_size,
-      fileType:    file.file_type,
-      expiresIn:   '15 minutes'
+      fileName: file.file_name,
+      fileSize: file.file_size,
+      fileType: file.file_type,
+      expiresIn: '15 minutes'
     });
 
   } catch (err) {
