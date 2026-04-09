@@ -33,6 +33,13 @@ router.post('/upload', upload.single('file'), async (req, res) => {
     const fileName = Date.now() + '-' + req.file.originalname;
 
     // =========================
+    // DEBUG LOGS
+    // =========================
+    console.log('S3_BUCKET_NAME:', process.env.S3_BUCKET_NAME);
+    console.log('AWS_REGION:', process.env.AWS_REGION);
+    console.log('Uploading key:', fileName);
+
+    // =========================
     // 1. Upload to S3
     // =========================
     await s3.send(new PutObjectCommand({

@@ -1,7 +1,10 @@
 // backend/migrate.js
+const loadSecrets = require('./loadSecrets');
 const { getPool } = require('./db');
 
 async function migrate() {
+  await loadSecrets();
+
   const pool = await getPool();
 
   // Files table
@@ -37,4 +40,7 @@ async function migrate() {
   process.exit(0);
 }
 
-migrate();
+migrate().catch(err => {
+  console.error('Migration failed:', err);
+  process.exit(1);
+});
